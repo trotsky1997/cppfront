@@ -732,9 +732,14 @@ public:
                     decl->identifier
                     && !decl->initializer
                 );
+                // CX fork. Use the same code as CXC for definite initialization.
+                auto first = errors.size();
                 ret = ret
                     && ensure_definitely_initialized(decl, sympos+1, symbols[sympos].depth)
                     ;
+                for (auto i = first; i < errors.size(); ++i) {
+                    errors[i].msg.insert(0, "[CX2007] ");
+                }
             }
 
             //  If this is a copy, move, or forward parameter or a local variable,
@@ -936,7 +941,7 @@ private:
                     assert(sym->identifier);
                     errors.emplace_back(
                         sym->identifier->position(),
-                        "local variable " + sym->identifier->to_string()
+                        "[CX2007] local variable " + sym->identifier->to_string()
                             + " cannot be used in its own initializer");
                 }
             }

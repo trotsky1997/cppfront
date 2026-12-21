@@ -1511,10 +1511,21 @@ class out {
     //  ... but all in a chain share the topmost called_construct_
     bool called_construct_ = false;
 
+    // CX fork. Validate the parent before reading its tag. Even a custom
+    // contract reporter that returns cannot make a null target usable.
+    template<typename U>
+    static constexpr auto checked(U* p) noexcept -> U* {
+        if (!p) {
+            cpp2_default.report_violation("out requires a non-null target");
+            std::terminate();
+        }
+        return p;
+    }
+
 public:
-    constexpr out(T*                 t_) noexcept :  t{ t_}, has_t{true}       { cpp2_default.enforce( t); }
-    constexpr out(deferred_init<T>* dt_) noexcept : dt{dt_}, has_t{false}      { cpp2_default.enforce(dt); }
-    constexpr out(out<T>*           ot_) noexcept : ot{ot_}, has_t{ot_->has_t} { cpp2_default.enforce(ot);
+    constexpr out(T*                 t_) noexcept :  t{checked(t_)},   has_t{true}      { }
+    constexpr out(deferred_init<T>* dt_) noexcept : dt{checked(dt_)},  has_t{false}     { }
+    constexpr out(out<T>*           ot_) noexcept : ot{checked(ot_)}, has_t{ot->has_t} {
         if (has_t) {  t = ot->t;  }
         else       { dt = ot->dt; }
     }
@@ -1535,7 +1546,9 @@ public:
     }
 
     constexpr auto construct(auto&& ...args) -> void {
-        if (has_t || called_construct()) {
+        // CX fork. A completed construction changes the lifetime of the
+        // object in deferred storage, never the active pointer in the union.
+        if (has_t) {
             if constexpr (requires { *t = T(CPP2_FORWARD(args)...); }) {
                 cpp2_default.enforce( t );
                 *t = T(CPP2_FORWARD(args)...);
@@ -1547,7 +1560,7 @@ public:
         else {
             cpp2_default.enforce( dt );
             if (dt->init) {
-                if constexpr (requires { *t = T(CPP2_FORWARD(args)...); }) {
+                if constexpr (requires { dt->value() = T(CPP2_FORWARD(args)...); }) {
                     dt->value() = T(CPP2_FORWARD(args)...);
                 }
                 else {
@@ -2978,9 +2991,7 @@ constexpr auto as_() -> decltype(auto)
 using cpp2::cpp2_new;
 
 
-//  Stabilize line numbers for "compatibility" static assertions
-//  and UFCS error output to keep regression test outputs cleaner
-#line 9999
+//  CX fork. Keep physical line numbers for Strict diagnostics.
 
 //-----------------------------------------------------------------------
 //

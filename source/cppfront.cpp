@@ -36,6 +36,12 @@ auto main(
 {
     using namespace cpp2;
 
+    // CX fork, cx.cpp2/1. The upstream -version identifies the base compiler.
+    if (argc == 2 && std::string_view{argv[1]} == "-cx-version") {
+        std::cout << "cx.cpp2/1\n";
+        return EXIT_SUCCESS;
+    }
+
     cmdline.set_args(argc, argv);
     cmdline.process_flags();
 
@@ -89,6 +95,10 @@ auto main(
         }
 
         //  Load + lex + parse + sema
+        // These facts use token addresses from this source's syntax tree.
+        // A subsequent source can reuse those addresses.
+        definite_initializations.clear();
+        definite_last_uses.clear();
         cppfront c(arg.text);
 
         //  Generate Cpp1 (this may catch additional late errors)

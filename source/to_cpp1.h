@@ -14,6 +14,8 @@
 #define CPP2_TO_CPP1_H
 
 #include "sema.h"
+#include "cx_language.h"
+#include "cx_source_map.h"
 #include <filesystem>
 
 namespace cpp2 {
@@ -84,6 +86,15 @@ static cmdline_processor::register_flag cmd_clean_cpp1(
     "clean-cpp1",
     "Emit clean Cpp1 without #line directives",
     []{ flag_clean_cpp1 = true; }
+);
+
+// CX fork. A physical source map never requires preprocessor directives.
+static auto flag_cx_map = false;
+static cmdline_processor::register_flag cmd_cx_map(
+    8,
+    "cx-map",
+    "Write <output>.cxmap, generated and original line numbers (implies -clean-cpp1)",
+    []{ flag_cx_map = flag_clean_cpp1 = true; }
 );
 
 static auto flag_line_paths = false;
@@ -199,6 +210,7 @@ private:
     void operator=(positional_printer const&)     = delete;
 
     //  Core information
+    cx_language::source_map     locations;
     std::ofstream               out_file        = {}; // Cpp1 syntax output file
     std::ostream*               out             = {}; // will point to out_file or cout
     std::string                 cpp2_filename   = {};
@@ -272,7 +284,8 @@ private:
         std::string_view s,
         source_position  pos = source_position{},
         bool             track_curr_pos = true,
-        bool             is_known_empty = false
+        bool             is_known_empty = false,
+        bool             positioned = false
     )
         -> void
     {
@@ -341,6 +354,9 @@ private:
         //  Output the string
         assert (out);
         *out << s;
+        if (flag_cx_map) {
+            locations.observe(s, positioned ? pos.lineno : 0, psource->get_lines().size());
+        }
 
         //  Update curr_pos by finding how many line breaks s contained,
         //  and where the last one was which determines our current colno
@@ -639,7 +655,9 @@ public:
         }
         else {
             out_file.open(cpp1_filename);
-            out = &out_file;
+            if (out_file && (!flag_cx_map || locations.open(cpp1_filename))) {
+                out = &out_file;
+            }
         }
         pcomments = &comments;
         psource   = &source;
@@ -655,7 +673,23 @@ public:
         );
         assert(cpp1_filename.ends_with(".h"));
         out_file.close();
-        out_file.open(cpp1_filename + "pp");
+        if (!out_file || (flag_cx_map && !locations.finish())) {
+            out = nullptr;
+            return;
+        }
+        cpp1_filename += "pp";
+        out_file.open(cpp1_filename);
+        if (!out_file || (flag_cx_map && !locations.open(cpp1_filename))) {
+            out = nullptr;
+        }
+    }
+
+    auto finish_map() -> bool {
+        if (!flag_cx_map) {
+            return true;
+        }
+        out_file.flush();
+        return locations.finish() && out_file.good();
     }
 
     auto is_open()
@@ -683,6 +717,9 @@ public:
         if (out_file.is_open()) {
             out_file.close();
             std::remove(cpp1_filename.c_str());
+            if (flag_cx_map) {
+                locations.abandon();
+            }
         }
     }
 
@@ -727,7 +764,7 @@ public:
 
         //  Print the line
         assert (curr_pos.colno == 1);
-        print( s );
+        print( s, {line, 1}, true, false, true );
         print( "\n" );
     }
 
@@ -777,6 +814,9 @@ public:
             if (pos.lineno < 1) {
                 if (generated_pos_line != pos.lineno) {
                     *out << "\n" + std::string(last_line_indentation, ' ');
+                    if (flag_cx_map) {
+                        locations.observe("\n", 0, 0);
+                    }
                     generated_pos_line = pos.lineno;
                 }
                 print_extra(s);
@@ -888,7 +928,7 @@ public:
             prev_line_info.requests.push_back( req_act_info( pos.colno /*requested*/ , curr_pos.colno /*actual*/ - pos.colno ) );
         }
 
-        print(s, pos, true, is_known_empty );
+        print(s, pos, true, is_known_empty, true );
     }
 
 
@@ -1235,6 +1275,10 @@ public:
                 if (!sema.apply_local_rules()) {
                     violates_initialization_safety = true;
                 }
+                else if (errors.empty()) {
+                    // CX fork. Check the resolved Cpp2 tree before C++ emission.
+                    cx_language::check(parser, sema);
+                }
             }
             catch (std::runtime_error& e) {
                 errors.emplace_back(
@@ -1281,6 +1325,15 @@ public:
             cpp1_filename = std::filesystem::path(cpp1_filename).filename().string();
         }
 
+        if (flag_cx_map && cpp1_filename == "stdout") {
+            errors.emplace_back(source_position{}, "-cx-map requires a named output file");
+            return {};
+        }
+        auto finish_output = [&] {
+            if (!printer.finish_map()) {
+                errors.emplace_back(source_position{}, "could not finish C++ output or its .cxmap");
+            }
+        };
         printer.open(
             sourcefile,
             cpp1_filename,
@@ -1291,7 +1344,7 @@ public:
         if (!printer.is_open()) {
             errors.emplace_back(
                 source_position{},
-                "could not open output file " + cpp1_filename
+                "could not open output file " + cpp1_filename + (flag_cx_map ? " or its .cxmap" : "")
             );
             return {};
         }
@@ -1536,6 +1589,7 @@ public:
         //
         if (!source.has_cpp2()) {
             assert(ret.cpp2_lines == 0);
+            finish_output();
             return ret;
         }
 
@@ -1628,6 +1682,7 @@ public:
             }
         }
 
+        finish_output();
         return ret;
     }
 
