@@ -1,4 +1,13 @@
-# cppfront
+# cppfront for CX
+
+This fork defines the [CX Cpp2 language profile `cx.cpp2/1`](CX-LANGUAGE.md).
+It translates Cpp2 to ISO C++ for the CX and CXC Strict toolchain. The
+profile documents the source checks, runtime changes, line maps and
+reproducible tests. The original project introduction follows.
+
+本仓库由 CX 维护 Cpp2 语言规则。请先阅读 [CX 方言说明和构建测试步骤](CX-LANGUAGE.md)。
+
+## Upstream cppfront
 
 Copyright (c) Herb Sutter &#x2022; See [License](LICENSE)
 
