@@ -20,8 +20,8 @@ python3 -I cx-tests/check.py ./cppfront --cxx "$(command -v cxc)"
 
 Only the last command needs Python. The optional test arguments
 `--upstream /path/to/original/cppfront --corpus` run the pinned upstream
-compiler separately, compare emitted C++ byte for byte, check line maps
-and identify changes in accepted programs. The upstream automatic
+compiler separately, compare emitted C++ byte for byte, categorize changes
+in automatic moves, check line maps and identify acceptance differences. The upstream automatic
 differentiation sample `pure2-autodiff.cpp2` passes the same objects as
 exclusive arguments and as operands in a sibling expression. This is a
 deliberate CX2001 rejection. Evaluate the nested call into a separate
@@ -42,6 +42,22 @@ indirect calls, loops and exception edges require additional analysis.
 Run the full Strict toolchain on generated C++ and the other translation
 units. Passing these source checks alone proves no general memory safety
 claim. Keep one version of the support headers across the program.
+
+## Last use at a C++ call boundary
+
+A plain named argument preserves its lvalue category even at last use.
+For example, the last statement `update(a, b)` can bind two parameters of
+type `int&`. An external overload pair taking `int&` and `int&&` sees an
+lvalue in `probe(x)` and an rvalue in `probe(move x)`. A forwarded parameter
+retains its caller's category. A known, unambiguous Cpp2 `copy` or `move`
+sink can still infer a safe last-use move. For an unknown API taking a
+move-only value, explicitly request the transfer with `move`.
+
+[The regression](cx-tests/last_use.cpp2) exercises an ordinary C++ function,
+an overload pair, a Cpp2 forwarder, default arguments and qualified calls.
+The upstream counterexample generated `update(cpp2::move(a), cpp2::move(b))`,
+which cannot bind mutable references. A last-use rewrite could also change
+which ordinary overload would run without a compiler error.
 
 ## Output storage
 
@@ -81,7 +97,9 @@ CX 维护 `cx.cpp2/1` 的语言规则。转译器先在 Cpp2 语法树按声明�
 独占借用和已知的按值转移，再输出标准 C++，由 CXC Strict 检查生成代码和混合编译单元。
 `CX2007` 拒绝首次赋值右侧提前读取自身，`CX2001` 拒绝同一调用中与独占实参冲突的读写，
 `CX2002` 拒绝已知转移后的读取。重新赋值或正常完成的 `out` 可以恢复值。
-仅绑定右值引用不会自动转移资源。复杂别名、重载和异常控制流需要下游分析。
+仅绑定右值引用不会自动转移资源。普通具名实参在最后一次使用时仍保持左值，
+以便绑定 C++ 的可变引用并保留重载选择。已知按值或移动接收者可保留安全的末次移动。
+复杂别名、重载和异常控制流需要下游分析。
 
 `-cx-version` 输出方言号。`-cx-map` 启用干净输出，并在目标旁写入 `.cxmap`。
 每行以制表符分隔从 1 开始的生成行号与原始行号。没有可信来源的生成行可省略。

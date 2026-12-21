@@ -38,6 +38,7 @@ class checker {
 
     struct call {
         declaration callee = {};
+        bool invocation = false;
         std::size_t index = 0;
         token const* exclusive = {};
         std::vector<access> accesses;
@@ -63,6 +64,7 @@ class checker {
     std::vector<choice> branches;
     std::unordered_map<expression_list_node const*, declaration> pending;
     std::vector<call> lists;
+    std::unordered_set<token const*> lvalue_arguments;
 
     auto object(token const* name) const -> declaration {
         if (name) {
@@ -226,9 +228,11 @@ public:
         if (base) {
             access_object(base);
         }
-        if (!n.ops.empty() && n.ops.front().op->type() == lexeme::LeftParen) {
-            if (auto args = n.ops.front().expr_list.get()) {
-                pending.emplace(args, local_callee(base, args->expressions.size()));
+        for (auto const& op : n.ops) {
+            if (op.op && op.op->type() == lexeme::LeftParen && op.expr_list) {
+                auto args = op.expr_list.get();
+                auto fn = &op == &n.ops.front() ? local_callee(base, args->expressions.size()) : nullptr;
+                pending.emplace(args, fn);
             }
         }
     }
@@ -236,6 +240,7 @@ public:
     auto start(expression_list_node const& n, int) -> void {
         auto& list = lists.emplace_back();
         if (auto i = pending.find(&n); i != pending.end()) {
+            list.invocation = true;
             list.callee = i->second;
             pending.erase(i);
         }
@@ -250,6 +255,20 @@ public:
             return;
         }
         auto param = list.callee ? parameters(list.callee)[list.index].get() : nullptr;
+        auto sym = bindings.get_declaration_of(name);
+        if (list.invocation && arg.pass != passing_style::forward) {
+            // A named lvalue remains an lvalue at the C++ call boundary.
+            // Last use alone must not select another overload or prevent
+            // binding T&. Only a known value/move sink may infer a move.
+            // Keep forwarding the caller's category for forward parameters.
+            auto forwarding = sym->parameter && sym->parameter->pass == passing_style::forward;
+            auto sink = param && (param->pass == passing_style::copy || param->pass == passing_style::move);
+            if (arg.pass == passing_style::move || (param && param->pass == passing_style::inout)
+                || (!sink && !forwarding))
+            {
+                lvalue_arguments.insert(name);
+            }
+        }
         if (arg.pass == passing_style::out) {
             list.exclusive = name;
             list.restore.insert(target);
@@ -260,7 +279,6 @@ public:
         else if (param && param->pass == passing_style::copy && arg.pass == passing_style::move
                  && mutable_string(param->declaration.get()) && mutable_string(target))
         {
-            auto sym = bindings.get_declaration_of(name);
             if (!sym->parameter || sym->parameter->pass == passing_style::copy
                 || sym->parameter->pass == passing_style::move)
             {
@@ -329,6 +347,14 @@ public:
         }
     }
 
+    auto apply_argument_categories() const -> void {
+        for (auto& use : definite_last_uses) {
+            if (lvalue_arguments.contains(use.t)) {
+                use.safe_to_move = false;
+            }
+        }
+    }
+
     auto start(auto const&, int) -> void {}
     auto end(auto const&, int) -> void {}
 };
@@ -336,6 +362,7 @@ public:
 inline auto check(parser const& tree, sema& bindings) -> void {
     auto pass = checker{bindings};
     tree.visit(pass);
+    pass.apply_argument_categories();
 }
 
 } // namespace cpp2::cx_language

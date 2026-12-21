@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -59,6 +60,15 @@ def require(value, *details):
         raise AssertionError(details)
 
 
+def categories(content):
+    # Differential test only. Permit removal of auto-move wrappers around
+    # plain names or their deferred value, redundant forwarding under an
+    # explicit move, and the corresponding output-padding adjustment.
+    plain = re.sub(rb"cpp2::move\((\w+(?:\.value\(\))?)\)", rb"\1", content)
+    plain = re.sub(rb"std::move\(CPP2_FORWARD\((\w+)\)\)", rb"std::move(\1)", plain)
+    return re.sub(rb"[ \t]+", b"", plain)
+
+
 def check(args, work):
     def run(*cmd, status=0):
         proc = subprocess.run(list(map(str, cmd)), cwd=work, capture_output=True, timeout=240)
@@ -112,15 +122,30 @@ def check(args, work):
     run(args.frontend, "-cx-map", "-quiet", header.name, "mapping.cpp2")
     require(2 in mappings(header, work / "shared.h").values(), "header origin")
     require(9 in mappings(work / "mapping.cpp2", work / "mapping.cpp").values(), "second unit")
+    reference = ROOT / "cx-tests/last_use.cpp2"
+    output = work / "last_use.cpp"
+    if args.upstream:
+        run(args.upstream, *flags, reference)
+        require("update(cpp2::move(a), cpp2::move(b))" in output.read_text(), "missing original counterexample")
+    run(args.frontend, "-cx-map", *flags, reference)
+    lowered = output.read_text()
+    for snippet in ("update(a, b)", "external_update(n)", "probe(x)", "probe(std::move(x))",
+                    "relay(x)", "probe(CPP2_FORWARD(v))", "native::increment(z)"):
+        require(snippet in lowered, snippet, lowered)
+    mappings(reference, output)
     if args.cxx:
         exe = work / ("out.exe" if os.name == "nt" else "out")
         run(args.cxx, "-std=c++23", "-O2", "-DNDEBUG", "-isystem", ROOT / "include",
             ROOT / "cx-tests/out.cpp", "-o", exe)
         run(exe)
         require(b"out requires a non-null target" in run(exe, "null", status=1).stderr, "null target")
+        run(args.cxx, "-std=c++23", "-O2", "-DNDEBUG", "-isystem", ROOT / "include",
+            output, "-o", exe)
+        run(exe)
         stats["runtime"] = "passed"
+        stats["lastUse"] = "passed"
     if args.corpus:
-        same, rejected, different = 0, 0, []
+        same, categories_changed, rejected, different = 0, 0, 0, []
         for original in sorted((ROOT / "regression-tests").glob("*.cpp2")):
             a = run(args.upstream, *flags, original, status=None)
             output = work / original.name[:-1]
@@ -128,9 +153,16 @@ def check(args, work):
             output.unlink(missing_ok=True)
             b = run(args.frontend, "-cx-map", *flags, original, status=None)
             if a.returncode == b.returncode == 0:
-                require(output.read_bytes() == content, original)
+                integrated = output.read_bytes()
+                if integrated == content:
+                    same += 1
+                else:
+                    require(categories(content) == categories(integrated), original)
+                    require(content.count(b"cpp2::move(") > integrated.count(b"cpp2::move(") or
+                            content.count(b"std::move(CPP2_FORWARD(") >
+                            integrated.count(b"std::move(CPP2_FORWARD("), original)
+                    categories_changed += 1
                 mappings(original, output)
-                same += 1
             elif a.returncode == b.returncode == 1:
                 rejected += 1
             else:
@@ -138,7 +170,8 @@ def check(args, work):
                         original, a.returncode, b.returncode, b.stderr[:1500])
                 different.append(original.name)
         require(different == ["pure2-autodiff.cpp2"], different)
-        stats["upstream"] = {"identical": same, "bothRejected": rejected, "stricter": different}
+        stats["upstream"] = {"identical": same, "categories": categories_changed,
+                             "bothRejected": rejected, "stricter": different}
     print(json.dumps(stats, sort_keys=True))
 
 

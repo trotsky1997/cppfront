@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Ordinary C++ overloads can observe the category of a Cpp2 last use.
+int probe(int& value) { return value; }
+int probe(int&& value) { return value + 10; }
+void external_update(int& value) { ++value; }
+
+update: (inout x: int, inout y: int) = { x += 1; y += 1; }
+with_default: (inout x: int, n: int = 1) = { x += n; }
+overload: (inout x: int) = { x += 1; }
+overload: (inout x: double) = { x += 1.0; }
+native: namespace = {
+    increment: (inout x: int) = { x += 1; }
+}
+relay: (forward v: int) -> int = probe(v);
+
+last_inout: () = {
+    a: int = 1;
+    b: int = 2;
+    update(a, b);
+}
+
+check_native: () = {
+    x: int = 0;
+    y: int = 0;
+    z: int = 0;
+    n: int = 0;
+    with_default(x);
+    overload(y);
+    native::increment(z);
+    external_update(n);
+}
+
+from_named: () -> int = {
+    x: int = 1;
+    return probe(x);
+}
+from_move: () -> int = {
+    x: int = 2;
+    return probe(move x);
+}
+from_forward: () -> int = {
+    x: int = 3;
+    return relay(x);
+}
+
+main: () -> int = {
+    last_inout();
+    check_native();
+    if from_named() != 1 { return 1; }
+    if from_move() != 12 { return 2; }
+    if from_forward() != 3 { return 3; }
+    if relay(4) != 14 { return 4; }
+    return 0;
+}
