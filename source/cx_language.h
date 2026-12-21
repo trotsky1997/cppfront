@@ -50,14 +50,49 @@ class checker {
         selection_statement_node const* node;
         object_set before;
         object_set after_true;
-        bool true_returned = false;
     };
 
     struct scope {
         declaration function;
         object_set consumed;
-        bool returned = false;
+        std::vector<object_set> handlers;
+        int loops = 0;
+        std::size_t jumps = 0;
+        std::vector<std::size_t> block_entry;
+
+        explicit scope(declaration fn) : function{fn} {}
     };
+
+    // A transfer reaches the next statement only through a continuing arm.
+    // Derive termination from whole statements. A throw in an operand,
+    // conditional loop body or nested function may never be evaluated.
+    std::unordered_set<compound_statement_node const*> stopped;
+
+    auto exits(compound_statement_node const& block) const -> bool {
+        if (block.statements.empty()) {
+            return false;
+        }
+        auto const& stmt = *block.statements.back();
+        if (stmt.is_return()) {
+            return true;
+        }
+        if (auto compound = stmt.get_if<compound_statement_node>()) {
+            return stopped.contains(compound);
+        }
+        if (auto branch = stmt.get_if<selection_statement_node>()) {
+            return stopped.contains(branch->true_branch.get()) && stopped.contains(branch->false_branch.get());
+        }
+        auto expression = stmt.get_if<expression_statement_node>();
+        if (!expression || !expression->expr) {
+            return false;
+        }
+        auto call = expression->expr->expr->get_if_only_a_postfix_expression_node();
+        if (!call || call->ops.size() != 1 || !call->starts_with_function_call_with_n_parameters(1)) {
+            return false;
+        }
+        auto base = call->expr->get_token();
+        return base && *base == "throw";
+    }
 
     std::vector<scope> frames;
     std::vector<assignment> writes;
@@ -187,7 +222,7 @@ public:
 
     auto start(declaration_node const& n, int) -> void {
         if (n.is_function()) {
-            frames.push_back({&n, {}});
+            frames.emplace_back(&n);
         }
         else if (n.is_object() && n.parent_is_function() && n.name() && n.initializer) {
             writes.push_back({nullptr, &n, n.name(), true});
@@ -297,6 +332,11 @@ public:
             auto& consumed = frames.back().consumed;
             auto const& list = lists.back();
             consumed.insert(list.consume.begin(), list.consume.end());
+            // Parameter construction precedes the call. A callee may throw
+            // before a subsequent full assignment or out can restore this slot.
+            for (auto& pending : frames.back().handlers) {
+                pending.insert(list.consume.begin(), list.consume.end());
+            }
             for (auto decl : list.restore) {
                 consumed.erase(decl);
             }
@@ -309,19 +349,71 @@ public:
     }
 
     auto start(compound_statement_node const& n, int) -> void {
-        if (frames.empty() || branches.empty()) {
+        if (frames.empty()) {
             return;
         }
-        auto& branch = branches.back();
         auto& frame = frames.back();
-        if (&n == branch.node->true_branch.get()) {
-            branch.before = frame.consumed;
+        if (!branches.empty()) {
+            auto& branch = branches.back();
+            if (&n == branch.node->true_branch.get()) {
+                branch.before = frame.consumed;
+            }
+            else if (&n == branch.node->false_branch.get()) {
+                branch.after_true = frame.consumed;
+                frame.consumed = branch.before;
+            }
         }
-        else if (&n == branch.node->false_branch.get()) {
-            branch.after_true = frame.consumed;
-            branch.true_returned = frame.returned;
-            frame.consumed = branch.before;
-            frame.returned = false;
+        if (!n.handlers.empty()) {
+            frame.handlers.push_back(frame.consumed);
+        }
+        frame.block_entry.push_back(frame.jumps);
+    }
+
+    auto end(compound_statement_node const& n, int) -> void {
+        if (frames.empty()) {
+            return;
+        }
+        auto& frame = frames.back();
+        // A break or continue in this arm can bypass its last statement.
+        // An unconditional return in a sibling arm still ends that arm,
+        // including when the selection itself appears inside a loop.
+        bool stops = frame.block_entry.back() == frame.jumps && exits(n);
+        frame.block_entry.pop_back();
+        if (!n.handlers.empty()) {
+            // Upstream's compound visitor leaves catch bodies opaque to name
+            // lookup. A handler may resume with any observed transfer unless
+            // it ends with an unconditional return or throw. Do not infer a
+            // restoration from an unbound spelling inside a handler.
+            for (auto const& handler : n.handlers) {
+                if (frame.loops || !exits(*handler.statement)) {
+                    auto const& pending = frame.handlers.back();
+                    frame.consumed.insert(pending.begin(), pending.end());
+                    stops = false;
+                    break;
+                }
+            }
+            frame.handlers.pop_back();
+        }
+        if (stops) {
+            stopped.insert(&n);
+        }
+    }
+
+    auto start(jump_statement_node const&, int) -> void {
+        if (!frames.empty()) {
+            ++frames.back().jumps;
+        }
+    }
+
+    auto start(iteration_statement_node const&, int) -> void {
+        if (!frames.empty()) {
+            ++frames.back().loops;
+        }
+    }
+
+    auto end(iteration_statement_node const&, int) -> void {
+        if (!frames.empty()) {
+            --frames.back().loops;
         }
     }
 
@@ -330,21 +422,15 @@ public:
             auto& frame = frames.back();
             auto const& branch = branches.back();
             auto const& other = n.false_branch ? branch.after_true : branch.before;
-            if (frame.returned) {
+            auto last = n.false_branch ? n.false_branch.get() : n.true_branch.get();
+            if (stopped.contains(last)) {
                 frame.consumed = other;
             }
-            else if (!branch.true_returned) {
+            else if (!n.false_branch || !stopped.contains(n.true_branch.get())) {
                 frame.consumed.insert(other.begin(), other.end());
             }
-            frame.returned = frame.returned && branch.true_returned;
         }
         branches.pop_back();
-    }
-
-    auto end(return_statement_node const&, int) -> void {
-        if (!frames.empty()) {
-            frames.back().returned = true;
-        }
     }
 
     auto apply_argument_categories() const -> void {

@@ -16,6 +16,8 @@ UPDATE = "adjust: (inout x: int, inout y: int) = { x += 1; y += 1; }\n"
 COPY = "#include <string>\ntake: (copy s: std::string) = { _ = s.size(); }\n"
 TAKE = '    s: std::string = "old";\n    take(move s);\n    _ = s.size();'
 REPLACE = 'replace: (out s: std::string) = { s = "new"; }\n'
+EXIT = (COPY + 'branch: (flag: bool) -> int = {\n    s: std::string = "old";\n'
+        '    %s\n    _ = s.size();\n    return 0;\n}\n')
 MAPPING = """// #line 987654321 "invented.cpp"
 #include <string>
 
@@ -51,6 +53,31 @@ CASES = {
                MAIN % "    n: int = 1; take(move n); _ = n + 1;"),
     "maybe": ("CX2002", COPY + MAIN % TAKE.replace("take(move s);", "if true { take(move s); }")),
     "early": ("ok", COPY + MAIN % TAKE.replace("take(move s);", "if true { take(move s); return 0; }")),
+    "throw_true": ("ok", EXIT % "if flag { take(move s); throw (42); }"),
+    "throw_false": ("ok", EXIT % "if flag { _ = s.size(); } else { take(move s); throw (42); }"),
+    "throw_nested": ("ok", EXIT % (
+        "if flag { take(move s); if flag { throw (1); } else { return 0; } }")),
+    "throw_handler_exit": ("ok", EXIT % (
+        "try { if flag { take(move s); throw (1); } } catch (n: int) { return n; }")),
+    "throw_handler_normal": ("CX2002", EXIT % (
+        "try { if flag { take(move s); throw (1); } } catch (n: int) { _ = n; }")),
+    "throw_before_reset": ("CX2002", EXIT % (
+        'try { take(move s); s = "new"; } catch (n: int) { _ = n; }')),
+    "throw_after_reset": ("ok", EXIT % (
+        'try { take(move s); throw (1); } catch (n: int) { _ = n; } s = "new";')),
+    "throw_inner_resume": ("CX2002", EXIT % (
+        "try { try { if flag { take(move s); throw (1); } } catch (n: int) { throw (n); } } "
+        "catch (outer: int) { _ = outer; }")),
+    "throw_loop": ("CX2002", EXIT % (
+        "if flag { take(move s); while false { throw (1); } }")),
+    "return_loop": ("CX2002", EXIT % (
+        "if flag { take(move s); while false { return 1; } }")),
+    "return_inside_loop": ("ok", EXIT % (
+        "while flag { if flag { take(move s); return 42; } break; }")),
+    "throw_inside_loop": ("ok", EXIT % (
+        "while flag { if flag { take(move s); throw (42); } break; }")),
+    "break_before_throw": ("CX2002", EXIT % (
+        "while flag { if flag { take(move s); if flag { break; } throw (42); } break; }")),
     "mapping": ("ok", MAPPING),
 }
 

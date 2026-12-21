@@ -36,12 +36,37 @@ local before taking exclusive arguments.
 | CX2002 | Passing a writable, explicitly typed `std::string` with `move` to an exact `copy std::string` parameter consumes the value. Subsequent reads need assignment or a completed `out` call. Ordinary scalar copies, casts and reference bindings alone have no transfer effect. |
 
 The checker recognizes simple identifiers and unambiguous, same-scope Cpp2
-functions with matching argument counts. It tracks conditional paths and
-early returns. C++ overload resolution, nonlocal effects, general aliasing,
-indirect calls, loops and exception edges require additional analysis.
+functions with matching argument counts. It tracks conditional paths, early
+returns and the structured exception exits below. C++ overload resolution,
+nonlocal effects, general aliasing, indirect calls, loops and arbitrary
+exception edges require additional analysis.
 Run the full Strict toolchain on generated C++ and the other translation
 units. Passing these source checks alone proves no general memory safety
 claim. Keep one version of the support headers across the program.
+
+## Transfers and exceptional exits
+
+A branch ending in a direct `return` or a standalone `throw (value);` has no
+normal successor. The other branch keeps its own incoming state. For example,
+after `if flag { take(move s); throw (42); }`, a later `observe(s)` sees the
+original string. A nested conditional closes both paths only when both arms
+terminate. A possibly empty loop does not supply this evidence. A jump that
+can bypass the final statement also prevents this inference.
+
+A call can throw after constructing its by-value argument. A handler that can
+continue must account for the consumed slots on entry to its `try` block and
+all transfers recorded while visiting that block, including nested blocks.
+In `try { take(move s); s = "ready"; } catch (code: int) { _ = code; }`,
+the assignment is skipped when the callee throws. Reading `s` afterwards
+requires another full write. A handler that always returns or throws cannot
+supply such a continuing path.
+
+The visitor does not resolve declarations inside handler bodies. It never
+assumes that a handler restores an object from an unbound name. It can
+conservatively reject a valid program with such a restoration. The rules do
+not analyze exception type matching, arbitrary expression control flow,
+hidden transfers in handlers or destructor effects. Run CXC Strict on all
+translation units for the additional type-directed checks.
 
 ## Last use at a C++ call boundary
 
